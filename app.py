@@ -71,10 +71,8 @@ face_screen_sid = None
 # currently holds the slot. face_screen.html does NOT emit either event, so
 # the kiosk never participates in the lock.
 #
-# Server enforcement: handle_drive / handle_stop / handle_emergency_stop
-# silently drop messages from non-controllers. The watchdog still halts
-# motors when the controller disconnects, so even a broken client cannot
-# leave the rover driving.
+# Keep controller ownership and motor target changes under the same lock.
+# Emit status and control notifications after releasing it.
 # --------------------------------------------------------------------------
 controller_lock = threading.Lock()
 active_controller_sid = None
@@ -95,13 +93,12 @@ def _steal_controller(sid):
     global active_controller_sid
     with controller_lock:
         previous = active_controller_sid
+        if previous == sid:
+            return None
+        if previous is not None:
+            stop(notify=False)
         active_controller_sid = sid
-        return previous if previous and previous != sid else None
-
-
-def _is_active_controller(sid):
-    with controller_lock:
-        return active_controller_sid is not None and active_controller_sid == sid
+        return previous
 
 
 def _release_controller_if_held(sid):
@@ -109,6 +106,7 @@ def _release_controller_if_held(sid):
     global active_controller_sid
     with controller_lock:
         if active_controller_sid == sid:
+            stop(notify=False)
             active_controller_sid = None
             return True
     return False
@@ -233,7 +231,7 @@ def control_release():
 
     released = _release_controller_if_held(sid) if sid else False
     if released:
-        stop()
+        emit_drive_status()
         socketio.emit("control_available", skip_sid=sid)
 
     return jsonify({"ok": True, "released": released})
@@ -403,25 +401,23 @@ def play_audio():
 
 @socketio.on("drive")
 def handle_drive(data):
-    if not _is_active_controller(request.sid):
-        return
-    left = int(data.get("left", 0))
-    right = int(data.get("right", 0))
-    drive(left, right)
+    with controller_lock:
+        if active_controller_sid != request.sid:
+            return
+        left = int(data.get("left", 0))
+        right = int(data.get("right", 0))
+        drive(left, right, notify=False)
+    emit_drive_status()
 
 
 @socketio.on("stop")
-def handle_stop():
-    if not _is_active_controller(request.sid):
-        return
-    stop()
-
-
 @socketio.on("emergency_stop")
-def handle_emergency_stop():
-    if not _is_active_controller(request.sid):
-        return
-    stop()
+def handle_stop():
+    with controller_lock:
+        if active_controller_sid != request.sid:
+            return
+        stop(notify=False)
+    emit_drive_status()
 
 
 @socketio.on("control_claim")
@@ -438,6 +434,7 @@ def handle_control_steal():
     """Force-take the slot from whoever holds it and notify the boot-ee."""
     booted_sid = _steal_controller(request.sid)
     if booted_sid:
+        emit_drive_status()
         socketio.emit("control_booted", to=booted_sid)
     emit("control_granted")
 
@@ -480,7 +477,7 @@ def handle_disconnect():
 
     released = _release_controller_if_held(request.sid)
     if released:
-        stop()
+        emit_drive_status()
         socketio.emit("control_available", skip_sid=request.sid)
 
 

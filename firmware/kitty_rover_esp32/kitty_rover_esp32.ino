@@ -2,6 +2,10 @@
 // Protocol over USB serial @115200:  "M <left> <right>\n"  values -255..255
 //                                     "stop" or "s"  -> halt
 
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
 // ---- pin map ----
 const int L_RPWM = 25, L_LPWM = 26;   // LEFT  IBT-2
 const int R_RPWM = 32, R_LPWM = 33;   // RIGHT IBT-2
@@ -14,6 +18,10 @@ const bool R_INVERT = true;           // right motor is mounted mirrored
 // ---- safety ----
 const unsigned long DEADMAN_MS = 500; // no command for this long -> stop
 unsigned long lastCmd = 0;
+bool watchdogExpired = false;
+char commandLine[32];
+size_t lineLength = 0;
+bool discardLine = false;
 
 void setMotor(int rpwm, int lpwm, int speed, bool invert) {
   if (invert) speed = -speed;
@@ -41,27 +49,61 @@ void setup() {
   lastCmd = millis();
 }
 
-String line;
+bool parseSpeed(char *&cursor, int &speed) {
+  if (!isspace(static_cast<unsigned char>(*cursor))) return false;
+  char *end;
+  const long value = strtol(cursor, &end, 10);
+  if (end == cursor || value < -255 || value > 255) return false;
+  speed = static_cast<int>(value);
+  cursor = end;
+  return true;
+}
+
+void applyCommand(char *line) {
+  while (isspace(static_cast<unsigned char>(*line))) ++line;
+  char *end = line + strlen(line);
+  while (end > line && isspace(static_cast<unsigned char>(end[-1]))) --end;
+  *end = '\0';
+
+  if (strcmp(line, "stop") == 0 || strcmp(line, "s") == 0) {
+    stopAll();
+  } else if (*line == 'M' || *line == 'm') {
+    int left, right;
+    ++line;
+    if (!parseSpeed(line, left) || !parseSpeed(line, right) || *line != '\0') return;
+    drive(left, right);
+  } else {
+    return;
+  }
+  lastCmd = millis();
+  watchdogExpired = false;
+}
+
 void loop() {
-  if (Serial.available()) {
-    line = Serial.readStringUntil('\n');
-    line.trim();
-    if (line.length() > 0) {
-      if (line.charAt(0) == 'M' || line.charAt(0) == 'm') {
-        int sp1 = line.indexOf(' ');
-        int sp2 = line.indexOf(' ', sp1 + 1);
-        if (sp1 > 0 && sp2 > sp1) {
-          int left  = line.substring(sp1 + 1, sp2).toInt();
-          int right = line.substring(sp2 + 1).toInt();
-          drive(left, right);
-          lastCmd = millis();
-          Serial.print("L="); Serial.print(left);
-          Serial.print(" R="); Serial.println(right);
-        } else Serial.println("format: M <left> <right>");
-      } else if (line == "stop" || line == "s") {
-        drive(0, 0); lastCmd = millis(); Serial.println("stopped");
+  // Check the deadline even when bytes are arriving and cap work per loop.
+  for (size_t i = 0; i < sizeof(commandLine); ++i) {
+    if (!watchdogExpired && millis() - lastCmd >= DEADMAN_MS) {
+      stopAll();
+      watchdogExpired = true;
+      discardLine = discardLine || lineLength != 0;
+      lineLength = 0;
+    }
+
+    const int byte = Serial.read();
+    if (byte < 0) return;
+    if (byte == '\n') {
+      if (!discardLine) {
+        commandLine[lineLength] = '\0';
+        applyCommand(commandLine);
+      }
+      lineLength = 0;
+      discardLine = false;
+    } else if (!discardLine) {
+      if (lineLength == sizeof(commandLine) - 1 || byte == '\0') {
+        discardLine = true;
+      } else {
+        commandLine[lineLength++] = static_cast<char>(byte);
       }
     }
   }
-  if (millis() - lastCmd > DEADMAN_MS) stopAll();   // deadman
 }
