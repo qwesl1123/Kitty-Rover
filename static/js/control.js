@@ -704,16 +704,22 @@ if (socket) {
 // --------------------------------------------------------------------------
 const controlLockOverlay = document.getElementById("controlLockOverlay");
 const controlLockTakeBtn = document.getElementById("controlLockTake");
+let hasDriveControl = false;
+
+function canDrive() {
+  return socket?.connected && hasDriveControl;
+}
+
+function resetDriveControl() {
+  hasDriveControl = false;
+  stopAllDriveButtons();
+}
 
 function showControlLock() {
+  resetDriveControl();
   if (!controlLockOverlay) return;
   controlLockOverlay.hidden = false;
   controlLockOverlay.setAttribute("aria-hidden", "false");
-  // Halt any in-progress drive immediately on the client side too --
-  // server already ignores us, this just keeps the UI honest.
-  if (typeof stopAllDriveButtons === "function") {
-    stopAllDriveButtons();
-  }
 }
 
 function hideControlLock() {
@@ -743,9 +749,14 @@ if (socket) {
   // initially and again on each automatic reconnect, so we don't need
   // separate reconnect handling.
   socket.on("connect", () => {
+    resetDriveControl();
     socket.emit("control_claim");
   });
-  socket.on("control_granted", hideControlLock);
+  socket.on("disconnect", resetDriveControl);
+  socket.on("control_granted", () => {
+    hasDriveControl = true;
+    hideControlLock();
+  });
   socket.on("control_denied", showControlLock);
   socket.on("control_booted", showControlLock);
   // Another client released the slot (clean close or timeout) -- retry.
@@ -760,7 +771,7 @@ window.addEventListener("beforeunload", () => releaseControlLock());
 
 if (controlLockTakeBtn) {
   controlLockTakeBtn.addEventListener("click", () => {
-    if (socket) {
+    if (socket?.connected) {
       socket.emit("control_steal");
     }
   });
@@ -789,10 +800,10 @@ function withFloor(v) {
 }
 
 function sendDrive(baseLeft, baseRight) {
-  if (!socket) return;
+  if (!canDrive()) return;
   const left = withFloor(Math.round(baseLeft * gearScale));
   const right = withFloor(Math.round(baseRight * gearScale));
-  socket.emit("drive", { left, right });
+  socket.volatile.emit("drive", { left, right });
 }
 
 if (gearToggle) {
@@ -802,7 +813,7 @@ if (gearToggle) {
 applyGear("low");   // default to LOW for first hardware test
 
 function sendStop() {
-  if (!socket) return;
+  if (!canDrive()) return;
   socket.emit("stop");
 }
 
@@ -826,6 +837,7 @@ document.querySelectorAll(".driveBtn").forEach((btn) => {
 
   btn.addEventListener("pointerdown", (event) => {
     event.preventDefault();
+    if (!canDrive()) return;
     stopAllDriveButtons();
     btn.setPointerCapture(event.pointerId);
     sendDrive(left, right);
@@ -845,7 +857,7 @@ document.querySelectorAll(".driveBtn").forEach((btn) => {
 
 emergencyStop.addEventListener("click", () => {
   stopAllDriveButtons();
-  if (socket) {
+  if (canDrive()) {
     socket.emit("emergency_stop");
   }
 });

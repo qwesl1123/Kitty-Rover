@@ -53,7 +53,7 @@ def _emit_status(status: dict) -> None:
         _status_callback(status)
 
 
-def _set_drive(left: int, right: int, *, log_when_unchanged: bool = False) -> dict:
+def _set_drive(left: int, right: int, *, notify: bool) -> dict:
     left = _clamp_speed(left)
     right = _clamp_speed(right)
 
@@ -64,19 +64,20 @@ def _set_drive(left: int, right: int, *, log_when_unchanged: bool = False) -> di
         _state["time"] = time.monotonic()
         status = _status_from_state(_state["time"])
 
-    if changed or log_when_unchanged:
+    if changed:
         print(f"[drive] DRIVE {left} {right}")
 
-    _emit_status(status)
+    if notify:
+        _emit_status(status)
     return status
 
 
-def drive(left: int, right: int) -> dict:
-    return _set_drive(left, right)
+def drive(left: int, right: int, *, notify: bool = True) -> dict:
+    return _set_drive(left, right, notify=notify)
 
 
-def stop() -> dict:
-    return _set_drive(0, 0)
+def stop(*, notify: bool = True) -> dict:
+    return _set_drive(0, 0, notify=notify)
 
 
 def start_watchdog(start_background_task=None, sleep_func=None) -> None:
