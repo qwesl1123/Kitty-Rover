@@ -677,16 +677,19 @@ updateWebrtcButtons();
 // Drive controls
 const driveLeft = document.getElementById("driveLeft");
 const driveRight = document.getElementById("driveRight");
+const driveTrimLimited = document.getElementById("driveTrimLimited");
 const emergencyStop = document.getElementById("emergencyStop");
 const DRIVE_REPEAT_MS = 200;
 
 let driveRepeatTimer = null;
+let activeDrivePointer = null;
 
 function updateDriveStatus(status) {
   if (!status) return;
 
   driveLeft.textContent = status.left;
   driveRight.textContent = status.right;
+  driveTrimLimited.hidden = !status.trim_limited;
 }
 
 if (socket) {
@@ -704,15 +707,64 @@ if (socket) {
 // --------------------------------------------------------------------------
 const controlLockOverlay = document.getElementById("controlLockOverlay");
 const controlLockTakeBtn = document.getElementById("controlLockTake");
+const settingsToggle = document.getElementById("settingsToggle");
+const settingsSheet = document.getElementById("settingsSheet");
+const settingsClose = document.getElementById("settingsClose");
+const motorTrim = document.getElementById("motorTrim");
+const motorTrimValue = document.getElementById("motorTrimValue");
+const motorTrimLeft = document.getElementById("motorTrimLeft");
+const motorTrimRight = document.getElementById("motorTrimRight");
+const motorTrimSave = document.getElementById("motorTrimSave");
+const motorTrimReset = document.getElementById("motorTrimReset");
+const motorTrimStatus = document.getElementById("motorTrimStatus");
 let hasDriveControl = false;
+let driveToken = null;
+let settingsReady = false;
+let settingsPending = false;
+let settingsSaving = false;
+
+function holdsDriveControl() {
+  return socket?.connected && hasDriveControl;
+}
 
 function canDrive() {
-  return socket?.connected && hasDriveControl;
+  return holdsDriveControl() && !settingsSheet.open;
+}
+
+function updateSettingsControls() {
+  settingsToggle.disabled = !holdsDriveControl();
+  settingsToggle.setAttribute("aria-expanded", String(settingsSheet.open));
+  settingsClose.disabled = settingsPending || settingsSaving;
+  const editable = settingsReady && !settingsPending && !settingsSaving;
+  motorTrim.disabled = !editable;
+  motorTrimSave.disabled = !editable;
+  motorTrimReset.disabled = !editable;
+}
+
+function renderMotorTrim(trim) {
+  const label = `${trim > 0 ? "+" : ""}${trim}%`;
+  motorTrim.value = trim;
+  motorTrim.setAttribute("aria-valuetext", label);
+  motorTrimValue.value = label;
+  motorTrimLeft.textContent = `${100 + Math.min(0, trim)}%`;
+  motorTrimRight.textContent = `${100 - Math.max(0, trim)}%`;
+}
+
+function setMotorTrimStatus(message, error = false) {
+  motorTrimStatus.textContent = message;
+  motorTrimStatus.classList.toggle("error", error);
 }
 
 function resetDriveControl() {
   hasDriveControl = false;
+  driveToken = null;
+  settingsReady = false;
+  settingsPending = false;
+  settingsSaving = false;
   stopAllDriveButtons();
+  if (settingsSheet.open) settingsSheet.close();
+  setMotorTrimStatus("");
+  updateSettingsControls();
 }
 
 function showControlLock() {
@@ -753,9 +805,17 @@ if (socket) {
     socket.emit("control_claim");
   });
   socket.on("disconnect", resetDriveControl);
-  socket.on("control_granted", () => {
+  socket.on("control_granted", (state) => {
+    if (controlReleasing || hasDriveControl || !state?.drive_token) return;
     hasDriveControl = true;
+    driveToken = state.drive_token;
     hideControlLock();
+    if (state.open) {
+      settingsSheet.showModal();
+      settingsReady = true;
+    }
+    renderMotorTrim(state.trim_percent);
+    updateSettingsControls();
   });
   socket.on("control_denied", showControlLock);
   socket.on("control_booted", showControlLock);
@@ -777,10 +837,103 @@ if (controlLockTakeBtn) {
   });
 }
 
+async function changeDriveSettings(open) {
+  if (!holdsDriveControl() || settingsPending || settingsSaving) return;
+  stopAllDriveButtons();
+  if (open) settingsSheet.showModal();
+  settingsReady = false;
+  settingsPending = true;
+  setMotorTrimStatus(open ? "Stopping drive…" : "Closing Settings…");
+  updateSettingsControls();
+
+  let token = driveToken;
+  try {
+    let result = await socket.timeout(3000).emitWithAck("drive_settings", { open, drive_token: token });
+    if (driveToken !== token) return;
+    if (!result?.ok && result?.drive_token) {
+      // A prior transition may have succeeded after its acknowledgement timed out.
+      token = result.drive_token;
+      driveToken = token;
+      result = await socket.timeout(3000).emitWithAck("drive_settings", { open, drive_token: token });
+      if (driveToken !== token) return;
+    }
+    if (result?.drive_token) {
+      token = result.drive_token;
+      driveToken = token;
+    }
+    if (!result?.ok || !result.drive_token || result.open !== open) {
+      setMotorTrimStatus(result?.error || "Settings could not be confirmed. Try closing Settings again.", true);
+      return;
+    }
+    if (open) {
+      renderMotorTrim(result.trim_percent);
+      settingsReady = true;
+      setMotorTrimStatus("");
+    } else {
+      settingsSheet.close();
+    }
+  } catch {
+    if (driveToken === token) {
+      setMotorTrimStatus("Settings could not be confirmed. Close Settings to restore driving.", true);
+    }
+  } finally {
+    if (driveToken === token) {
+      settingsPending = false;
+      updateSettingsControls();
+      if (!settingsSheet.open) settingsToggle.focus();
+      else if (!settingsSheet.contains(document.activeElement)) settingsClose.focus();
+    }
+  }
+}
+
+async function saveMotorTrim(trim, successMessage) {
+  if (!holdsDriveControl() || !settingsReady || settingsPending || settingsSaving) return;
+  settingsSaving = true;
+  setMotorTrimStatus("Saving…");
+  updateSettingsControls();
+  const token = driveToken;
+  try {
+    const result = await socket.timeout(5000).emitWithAck("save_motor_calibration", {
+      trim_percent: trim,
+      drive_token: token,
+    });
+    if (driveToken !== token) return;
+    if (Number.isInteger(result?.trim_percent)) renderMotorTrim(result.trim_percent);
+    setMotorTrimStatus(result?.ok ? successMessage : result?.error || "Calibration could not be saved.", !result?.ok);
+  } catch {
+    if (driveToken === token) setMotorTrimStatus("Save could not be confirmed. Try again.", true);
+  } finally {
+    if (driveToken === token) {
+      settingsSaving = false;
+      updateSettingsControls();
+    }
+  }
+}
+
+settingsToggle.addEventListener("click", () => changeDriveSettings(true));
+settingsClose.addEventListener("click", () => changeDriveSettings(false));
+settingsSheet.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  changeDriveSettings(false);
+});
+settingsSheet.addEventListener("click", (event) => {
+  if (event.target !== settingsSheet) return;
+  const bounds = settingsSheet.getBoundingClientRect();
+  if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top) {
+    changeDriveSettings(false);
+  }
+});
+motorTrim.addEventListener("input", () => {
+  renderMotorTrim(Number(motorTrim.value));
+  setMotorTrimStatus("Unsaved changes");
+});
+motorTrimSave.addEventListener("click", () => saveMotorTrim(Number(motorTrim.value), "Calibration saved."));
+motorTrimReset.addEventListener("click", () => saveMotorTrim(0, "Calibration reset to default."));
+
 // --- gear: scales the d-pad's authored magnitudes (forward 180 == HIGH) ---
 const GEAR_HIGH = 180;
 const GEAR_LOW = 80;
-const MIN_PWM = 70;            // floor so low-gear turns clear the stall point
+const MIN_PWM = Number(document.querySelector(".drivePad").dataset.minPwm);
 const gearToggle = document.getElementById("gearToggle");
 let currentGear = "low";
 let gearScale = GEAR_LOW / GEAR_HIGH;
@@ -803,7 +956,7 @@ function sendDrive(baseLeft, baseRight) {
   if (!canDrive()) return;
   const left = withFloor(Math.round(baseLeft * gearScale));
   const right = withFloor(Math.round(baseRight * gearScale));
-  socket.volatile.emit("drive", { left, right });
+  socket.volatile.emit("drive", { left, right, drive_token: driveToken });
 }
 
 if (gearToggle) {
@@ -826,9 +979,11 @@ function clearDriveRepeat() {
 
 function stopAllDriveButtons() {
   clearDriveRepeat();
-  document.querySelectorAll(".driveBtn.active").forEach((btn) => {
-    btn.classList.remove("active");
-  });
+  if (activeDrivePointer === null) return;
+  const { button, pointerId } = activeDrivePointer;
+  activeDrivePointer = null;
+  button.classList.remove("active");
+  if (button.hasPointerCapture(pointerId)) button.releasePointerCapture(pointerId);
 }
 
 document.querySelectorAll(".driveBtn").forEach((btn) => {
@@ -840,12 +995,14 @@ document.querySelectorAll(".driveBtn").forEach((btn) => {
     if (!canDrive()) return;
     stopAllDriveButtons();
     btn.setPointerCapture(event.pointerId);
+    activeDrivePointer = { button: btn, pointerId: event.pointerId };
     sendDrive(left, right);
     driveRepeatTimer = setInterval(() => sendDrive(left, right), DRIVE_REPEAT_MS);
     btn.classList.add("active");
   });
 
-  const stopHandler = () => {
+  const stopHandler = (event) => {
+    if (activeDrivePointer?.button !== btn || activeDrivePointer.pointerId !== event.pointerId) return;
     stopAllDriveButtons();
     sendStop();
   };
@@ -853,11 +1010,12 @@ document.querySelectorAll(".driveBtn").forEach((btn) => {
   btn.addEventListener("pointerup", stopHandler);
   btn.addEventListener("pointercancel", stopHandler);
   btn.addEventListener("pointerleave", stopHandler);
+  btn.addEventListener("lostpointercapture", stopHandler);
 });
 
 emergencyStop.addEventListener("click", () => {
   stopAllDriveButtons();
-  if (canDrive()) {
+  if (holdsDriveControl()) {
     socket.emit("emergency_stop");
   }
 });

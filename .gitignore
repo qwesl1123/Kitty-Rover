@@ -2,3 +2,7 @@
 __pycache__/
 *.py[cod]
 *$py.class
+
+# Local motor calibration and temporary files from interrupted writes
+/motor_calibration.json
+/.motor_calibration.*.tmp

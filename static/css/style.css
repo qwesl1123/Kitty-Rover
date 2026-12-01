@@ -832,6 +832,13 @@ body[data-face-state="stopping"] .iconBtn--face:hover {
    ========================================================= */
 
 /* ---- System bar in cameraHeader (battery pill + system pill) ---- */
+.cameraHeader__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
 .systemBar {
   display: inline-flex;
   align-items: stretch;
@@ -848,6 +855,26 @@ body[data-face-state="stopping"] .iconBtn--face:hover {
 
 .systemBar:hover {
   border-color: var(--border-3);
+}
+
+.settingsToggle {
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 30px;
+  padding: 0;
+  margin: 0;
+  color: var(--text-1);
+}
+
+.settingsToggle:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.settingsToggle svg {
+  width: 16px;
+  height: 16px;
 }
 
 .systemBar__divider {
@@ -1006,7 +1033,7 @@ body[data-battery-level="med"] .systemBar__percent {
 }
 
 /* Lock body scroll when sheet open */
-html:has(.systemSheetToggle:checked) body {
+html:has(.systemSheetToggle:checked, .settingsSheet[open]) body {
   overflow: hidden;
 }
 
@@ -1174,6 +1201,87 @@ html:has(.systemSheetToggle:checked) body {
   min-width: 120px;
 }
 
+.settingsSheet {
+  box-sizing: border-box;
+  inset: auto 0 0;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  max-height: 70dvh;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--border-1);
+  color: var(--text-0);
+  transform: none;
+  overflow: hidden;
+}
+
+.settingsSheet:not([open]) {
+  display: none;
+}
+
+.settingsSheet::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.settingsSheet .systemSheet__close {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.settingsSheet .systemSheet__close:hover {
+  background: var(--bg-2);
+}
+
+.motorTrim__heading,
+.motorTrim__directions {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.motorTrim__heading {
+  margin-top: 14px;
+  font-size: 14px;
+}
+
+.motorTrim__heading output {
+  font-family: var(--mono);
+  font-weight: 700;
+}
+
+.motorTrim__slider {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  margin: 2px 0;
+  accent-color: var(--signal-info);
+}
+
+.motorTrim__directions,
+.motorTrim__help {
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.motorTrim__directions {
+  margin-bottom: 12px;
+}
+
+.motorTrim__directions span {
+  flex: 1;
+}
+
+.motorTrim__directions span:last-child {
+  text-align: right;
+}
+
+.motorTrim__help {
+  margin: 8px 0 12px;
+}
+
 /* ---- Desktop refinements ---- */
 @media (min-width: 760px) {
   .systemSheet {
@@ -1274,6 +1382,11 @@ html:has(.systemSheetToggle:checked) body {
 
 .driveStatusPanel {
   padding-bottom: 20px;
+}
+
+.driveTrimLimited {
+  color: var(--signal-warn);
+  font-size: 13px;
 }
 
 .emergencyStop {

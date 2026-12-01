@@ -3,6 +3,7 @@ from flask_socketio import SocketIO, emit, join_room, leave_room
 
 import os
 import threading
+from uuid import uuid4
 
 from rover.camera import camera, back_camera
 from rover.audio import mic_stream, play_audio_file
@@ -15,7 +16,18 @@ from rover.webrtc_face_video import (
     handle_face_video_view_offer_sync,
     set_publisher_offline_callback,
 )
-from rover.drive import drive, get_drive_status, set_status_callback, start_watchdog, stop
+from rover.drive import (
+    MAX_TRIM_PERCENT,
+    MIN_PWM,
+    drive,
+    get_drive_status,
+    get_motor_trim,
+    save_motor_trim,
+    set_motor_trim_if_stopped,
+    set_status_callback,
+    start_watchdog,
+    stop,
+)
 from rover import serial_link
 from rover.system_control import (
     face_screen_start,
@@ -75,39 +87,55 @@ face_screen_sid = None
 # Emit status and control notifications after releasing it.
 # --------------------------------------------------------------------------
 controller_lock = threading.Lock()
+calibration_save_lock = threading.Lock()
 active_controller_sid = None
+controller_drive_token = None
+controller_settings_open = False
+
+
+def _set_controller_locked(sid):
+    global active_controller_sid, controller_drive_token, controller_settings_open
+    active_controller_sid = sid
+    controller_drive_token = uuid4().hex if sid is not None else None
+    controller_settings_open = False
+
+
+def _controller_state_locked():
+    return {
+        "drive_token": controller_drive_token,
+        "open": controller_settings_open,
+        "trim_percent": get_motor_trim(),
+    }
 
 
 def _claim_controller(sid):
-    """Try to claim the control slot. Returns True if granted, False if taken."""
-    global active_controller_sid
+    """Try to claim the control slot and return the grant state if successful."""
     with controller_lock:
-        if active_controller_sid is None or active_controller_sid == sid:
-            active_controller_sid = sid
-            return True
-        return False
+        if active_controller_sid is None:
+            _set_controller_locked(sid)
+        if active_controller_sid == sid:
+            return _controller_state_locked()
+        return None
 
 
 def _steal_controller(sid):
-    """Force-take the control slot. Returns the booted sid, or None if no boot was needed."""
-    global active_controller_sid
+    """Force-take the control slot and return the booted SID and grant state."""
     with controller_lock:
         previous = active_controller_sid
         if previous == sid:
-            return None
+            return None, _controller_state_locked()
         if previous is not None:
             stop(notify=False)
-        active_controller_sid = sid
-        return previous
+        _set_controller_locked(sid)
+        return previous, _controller_state_locked()
 
 
 def _release_controller_if_held(sid):
     """Free the slot if this sid currently holds it. Returns True if released."""
-    global active_controller_sid
     with controller_lock:
         if active_controller_sid == sid:
             stop(notify=False)
-            active_controller_sid = None
+            _set_controller_locked(None)
             return True
     return False
 
@@ -143,7 +171,12 @@ serial_link.start()
 
 @app.route("/")
 def home():
-    return render_template("index.html", system_status=get_system_status())
+    return render_template(
+        "index.html",
+        system_status=get_system_status(),
+        min_pwm=MIN_PWM,
+        max_trim_percent=MAX_TRIM_PERCENT,
+    )
 
 
 @app.route("/face-screen")
@@ -400,14 +433,87 @@ def play_audio():
 
 
 @socketio.on("drive")
-def handle_drive(data):
+def handle_drive(data=None):
     with controller_lock:
-        if active_controller_sid != request.sid:
+        if (
+            active_controller_sid != request.sid
+            or controller_settings_open
+            or not isinstance(data, dict)
+            or data.get("drive_token") != controller_drive_token
+        ):
             return
-        left = int(data.get("left", 0))
-        right = int(data.get("right", 0))
+        try:
+            left = int(data.get("left", 0))
+            right = int(data.get("right", 0))
+        except (TypeError, ValueError, OverflowError):
+            return
         drive(left, right, notify=False)
     emit_drive_status()
+
+
+@socketio.on("drive_settings")
+def handle_drive_settings(data=None):
+    global controller_drive_token, controller_settings_open
+    with controller_lock:
+        if active_controller_sid != request.sid:
+            return {"ok": False, "error": "Only the active controller can open Settings."}
+        if not isinstance(data, dict) or type(data.get("open")) is not bool:
+            return {"ok": False, "error": "Invalid Settings request."}
+        if data.get("drive_token") != controller_drive_token:
+            return {
+                "ok": False,
+                "error": "Settings state changed. Try again.",
+                **_controller_state_locked(),
+            }
+
+        controller_settings_open = data["open"]
+        # Revoke pending input and requests from before this acknowledgement.
+        controller_drive_token = uuid4().hex
+        if controller_settings_open:
+            stop(notify=False)
+        state = _controller_state_locked()
+
+    if state["open"]:
+        emit_drive_status()
+    return {"ok": True, **state}
+
+
+@socketio.on("save_motor_calibration")
+def handle_save_motor_calibration(data=None):
+    if not calibration_save_lock.acquire(blocking=False):
+        return {"ok": False, "error": "Calibration is already being saved. Try again."}
+
+    try:
+        with controller_lock:
+            if active_controller_sid != request.sid:
+                return {"ok": False, "error": "Only the active controller can save calibration."}
+            if (
+                not controller_settings_open
+                or not isinstance(data, dict)
+                or data.get("drive_token") != controller_drive_token
+            ):
+                return {"ok": False, "error": "Open Settings before saving calibration."}
+            try:
+                if not set_motor_trim_if_stopped(data.get("trim_percent")):
+                    return {"ok": False, "error": "Stop both motors before saving calibration."}
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
+            trim_percent = get_motor_trim()
+
+        # The change was accepted while the owner held Settings with stopped
+        # targets. Persist it without holding either drivetrain lock.
+        try:
+            save_motor_trim(trim_percent)
+        except OSError:
+            app.logger.exception("Failed to persist motor calibration")
+            return {
+                "ok": False,
+                "error": "Trim is active until restart. Saving to disk failed. Try again.",
+                "trim_percent": trim_percent,
+            }
+        return {"ok": True, "trim_percent": trim_percent}
+    finally:
+        calibration_save_lock.release()
 
 
 @socketio.on("stop")
@@ -423,8 +529,9 @@ def handle_stop():
 @socketio.on("control_claim")
 def handle_control_claim():
     """First-come claim. Granted if slot is free or already held by this sid."""
-    if _claim_controller(request.sid):
-        emit("control_granted")
+    grant = _claim_controller(request.sid)
+    if grant is not None:
+        emit("control_granted", grant)
     else:
         emit("control_denied")
 
@@ -432,11 +539,11 @@ def handle_control_claim():
 @socketio.on("control_steal")
 def handle_control_steal():
     """Force-take the slot from whoever holds it and notify the boot-ee."""
-    booted_sid = _steal_controller(request.sid)
+    booted_sid, grant = _steal_controller(request.sid)
     if booted_sid:
         emit_drive_status()
         socketio.emit("control_booted", to=booted_sid)
-    emit("control_granted")
+    emit("control_granted", grant)
 
 
 @socketio.on("connect")
