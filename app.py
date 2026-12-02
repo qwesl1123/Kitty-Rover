@@ -91,13 +91,34 @@ calibration_save_lock = threading.Lock()
 active_controller_sid = None
 controller_drive_token = None
 controller_settings_open = False
+controller_command_sequence = 0
+MAX_DRIVE_SEQUENCE = (1 << 53) - 1
+
+
+def _rotate_drive_token_locked():
+    global controller_drive_token, controller_command_sequence
+    controller_drive_token = uuid4().hex if active_controller_sid is not None else None
+    controller_command_sequence = 0
 
 
 def _set_controller_locked(sid):
-    global active_controller_sid, controller_drive_token, controller_settings_open
+    global active_controller_sid, controller_settings_open
     active_controller_sid = sid
-    controller_drive_token = uuid4().hex if sid is not None else None
     controller_settings_open = False
+    _rotate_drive_token_locked()
+
+
+def _command_sequence_locked(data):
+    if (
+        active_controller_sid != request.sid
+        or not isinstance(data, dict)
+        or data.get("drive_token") != controller_drive_token
+    ):
+        return None
+    sequence = data.get("sequence")
+    if type(sequence) is int and controller_command_sequence < sequence <= MAX_DRIVE_SEQUENCE:
+        return sequence
+    return None
 
 
 def _controller_state_locked():
@@ -434,26 +455,24 @@ def play_audio():
 
 @socketio.on("drive")
 def handle_drive(data=None):
+    global controller_command_sequence
     with controller_lock:
-        if (
-            active_controller_sid != request.sid
-            or controller_settings_open
-            or not isinstance(data, dict)
-            or data.get("drive_token") != controller_drive_token
-        ):
+        sequence = _command_sequence_locked(data)
+        if sequence is None or controller_settings_open:
             return
         try:
             left = int(data.get("left", 0))
             right = int(data.get("right", 0))
         except (TypeError, ValueError, OverflowError):
             return
-        drive(left, right, notify=False)
+        controller_command_sequence = sequence
+        drive(left, right, notify=False, hold_reversal=data.get("control_style") == "joystick")
     emit_drive_status()
 
 
 @socketio.on("drive_settings")
 def handle_drive_settings(data=None):
-    global controller_drive_token, controller_settings_open
+    global controller_settings_open
     with controller_lock:
         if active_controller_sid != request.sid:
             return {"ok": False, "error": "Only the active controller can open Settings."}
@@ -468,7 +487,7 @@ def handle_drive_settings(data=None):
 
         controller_settings_open = data["open"]
         # Revoke pending input and requests from before this acknowledgement.
-        controller_drive_token = uuid4().hex
+        _rotate_drive_token_locked()
         if controller_settings_open:
             stop(notify=False)
         state = _controller_state_locked()
@@ -518,10 +537,15 @@ def handle_save_motor_calibration(data=None):
 
 @socketio.on("stop")
 @socketio.on("emergency_stop")
-def handle_stop():
+def handle_stop(data=None):
+    global controller_command_sequence
     with controller_lock:
-        if active_controller_sid != request.sid:
+        sequence = _command_sequence_locked(data)
+        if sequence is None:
             return
+        # Socket.IO's worker threads can handle commands in a different order
+        # from the browser. Record the stop before releasing the ownership lock.
+        controller_command_sequence = sequence
         stop(notify=False)
     emit_drive_status()
 

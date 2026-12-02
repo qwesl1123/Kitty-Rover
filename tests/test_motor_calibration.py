@@ -1,5 +1,7 @@
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import importlib
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -167,14 +169,25 @@ class DriveSettingsTests(unittest.TestCase):
         cleanup.enter_context(patch.object(drive, "MOTOR_CALIBRATION_PATH", self.config))
         self.owner = self.new_client()
         self.token = grant(self.owner)["drive_token"]
+        self.sequences = count(1)
 
     def new_client(self):
         client = self.server.socketio.test_client(self.server.app)
         self.addCleanup(lambda: client.disconnect() if client.is_connected() else None)
         return client
 
-    def send_drive(self, client, token, left=180, right=180):
-        client.emit("drive", {"drive_token": token, "left": left, "right": right})
+    def send_drive(self, client, token, left=180, right=180, *, sequence=None, style=None):
+        if sequence is None:
+            sequence = next(self.sequences)
+        client.emit("drive", {
+            "drive_token": token, "left": left, "right": right,
+            "sequence": sequence, "control_style": style,
+        })
+
+    def send_stop(self, event, token, sequence=None):
+        if sequence is None:
+            sequence = next(self.sequences)
+        self.owner.emit(event, {"drive_token": token, "sequence": sequence})
 
     def settings(self, client, token, opened):
         return client.emit("drive_settings", {"drive_token": token, "open": opened}, callback=True)
@@ -223,9 +236,89 @@ class DriveSettingsTests(unittest.TestCase):
                     if packet["name"] == "drive_status"]
         self.assertEqual(pwm(statuses[-1]), (80, 70))
         self.assertTrue(statuses[-1]["trim_limited"])
-        self.owner.emit("emergency_stop")
+        self.send_stop("emergency_stop", token_closed)
         self.assertEqual(pwm(drive.get_drive_status()), (0, 0))
         self.assertFalse(drive.get_drive_status()["trim_limited"])
+
+    def test_delayed_movement_cannot_restore_targets_after_stop(self):
+        for event in ("stop", "emergency_stop"):
+            with self.subTest(event=event):
+                self.send_drive(self.owner, self.token)
+                delayed_sequence = next(self.sequences)
+                stop_sequence = next(self.sequences)
+                delayed = threading.Event()
+                resume = threading.Event()
+                real_lock = self.server.controller_lock
+                calling_thread = threading.current_thread()
+
+                def enter_lock():
+                    if threading.current_thread() is not calling_thread:
+                        delayed.set()
+                        if not resume.wait(timeout=5):
+                            raise TimeoutError("test did not release delayed drive")
+                    real_lock.acquire()
+
+                with patch.object(self.server, "controller_lock") as controller_lock:
+                    controller_lock.__enter__.side_effect = enter_lock
+                    controller_lock.__exit__.side_effect = lambda *_: real_lock.release()
+                    with ThreadPoolExecutor(max_workers=1) as workers:
+                        worker = workers.submit(
+                            self.send_drive, self.owner, self.token, sequence=delayed_sequence,
+                        )
+                        try:
+                            self.assertTrue(delayed.wait(timeout=2))
+                            self.send_stop(event, self.token, stop_sequence)
+                            stopped = drive.get_drive_status()
+                            self.assertEqual(pwm(stopped), (0, 0))
+                        finally:
+                            resume.set()
+                        worker.result(timeout=5)
+
+                self.send_drive(self.owner, self.token, sequence=stop_sequence)
+                status = drive.get_drive_status()
+                self.assertEqual(pwm(status), (0, 0))
+                self.assertEqual(status["revision"], stopped["revision"])
+                self.send_drive(self.owner, self.token, 120, -120)
+                self.send_stop(event, self.token, stop_sequence)
+                self.assertEqual(pwm(drive.get_drive_status()), (120, -120))
+
+    def test_valid_sequence_is_required_and_older_commands_are_ignored(self):
+        self.send_drive(self.owner, self.token, 150, 90, sequence=2)
+        accepted = drive.get_drive_status()
+        for sequence in (1, 2, 0, -1, True, 3.5, "3", 1 << 53, None):
+            with self.subTest(sequence=sequence):
+                self.owner.emit("drive", {
+                    "drive_token": self.token, "left": 120, "right": 120,
+                    "sequence": sequence,
+                })
+                self.assertEqual(drive.get_drive_status()["revision"], accepted["revision"])
+        self.send_drive(self.owner, self.token, 120, 120, sequence=3)
+        self.assertEqual(pwm(drive.get_drive_status()), (120, 120))
+
+    def test_joystick_reversal_holds_one_track_at_zero_before_calibration(self):
+        opened = self.settings(self.owner, self.token, True)["drive_token"]
+        self.assertTrue(self.save(self.owner, opened, 15)["ok"])
+        token = self.settings(self.owner, opened, False)["drive_token"]
+        now = time.monotonic()
+        with patch.object(drive, "time", wraps=time) as clock:
+            clock.monotonic.side_effect = lambda: now
+            self.send_drive(self.owner, token, 120, 120)
+            self.send_drive(self.owner, token, 150, -100, style="joystick")
+            self.assertEqual(pwm(drive.get_drive_status()), (150, 0))
+            now += 0.05
+            self.send_drive(self.owner, token, 150, -100, style="joystick")
+            self.assertEqual(pwm(drive.get_drive_status()), (150, 0))
+            now += 0.06
+            self.send_drive(self.owner, token, 150, -100, style="joystick")
+            self.assertEqual(pwm(drive.get_drive_status()), (150, -85))
+            self.send_drive(self.owner, token, 120, 120)
+            self.assertEqual(pwm(drive.get_drive_status()), (120, 102))
+
+        opened = self.settings(self.owner, token, True)["drive_token"]
+        self.assertTrue(self.save(self.owner, opened, -15)["ok"])
+        token = self.settings(self.owner, opened, False)["drive_token"]
+        self.send_drive(self.owner, token, 110, 0, style="joystick")
+        self.assertEqual(pwm(drive.get_drive_status()), (94, 0))
 
     def test_saved_trim_is_read_on_application_restart(self):
         token = self.settings(self.owner, self.token, True)["drive_token"]

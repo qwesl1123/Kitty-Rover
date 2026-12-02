@@ -210,12 +210,21 @@
         </p>
     </section>
 
-    <div class="drivePad" data-min-pwm="{{ min_pwm }}">
+    <div id="drivePad" class="drivePad" data-min-pwm="{{ min_pwm }}">
         <button class="driveBtn forward" data-left="180" data-right="180">▲</button>
         <button class="driveBtn left" data-left="-120" data-right="120">◀</button>
         <button class="gearToggle" id="gearToggle" type="button">LO</button>
         <button class="driveBtn back" data-left="-160" data-right="-160">▼</button>
         <button class="driveBtn right" data-left="120" data-right="-120">▶</button>
+    </div>
+
+    <div id="joystickDrive" class="joystickDrive" role="group" aria-label="Joystick driving controls" hidden>
+        <button id="joystickGearToggle" class="joystickGearToggle" type="button" data-gear="low"
+            aria-label="Joystick gear: Low">LO</button>
+        <div id="joystickBase" class="joystickBase">
+            <div class="joystickRing"></div>
+            <div id="joystickKnob" class="joystickKnob"><span></span></div>
+        </div>
     </div>
 
     <div class="faceVideoContainer" id="faceVideoContainer">
@@ -323,6 +332,15 @@
         </header>
 
         <div class="systemSheet__scroll">
+            <fieldset id="driveStyleChoices" class="driveStyleChoices" disabled>
+                <legend class="systemGroupLabel">Driving Controls</legend>
+                <div class="driveStyleOptions">
+                    <label><input class="srOnly" type="radio" name="driveStyle" value="dpad" checked>
+                        <span>D-pad</span></label>
+                    <label><input class="srOnly" type="radio" name="driveStyle" value="joystick">
+                        <span>Joystick</span></label>
+                </div>
+            </fieldset>
             <section aria-labelledby="motorCalibrationTitle">
                 <h3 id="motorCalibrationTitle" class="systemGroupLabel">Motor Calibration</h3>
                 <div class="motorTrim__heading">
@@ -373,6 +391,7 @@
     </div>
 
     <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script src="{{ url_for('static', filename='js/joystick-steering.js') }}?v={{ static_version('js/joystick-steering.js') }}"></script>
     <script src="{{ url_for('static', filename='js/control.js') }}?v={{ static_version('js/control.js') }}"></script>
 </body>
 
