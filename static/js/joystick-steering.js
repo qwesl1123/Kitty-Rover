@@ -47,6 +47,7 @@
 
       const u = (Math.min(radius, 1) - DEADZONE_RADIUS) / (1 - DEADZONE_RADIUS);
       const response = u * u;
+      const boostResponse = 1 - (1 - u) ** 2;
       const theta = Math.atan2(Math.abs(x), Math.abs(y)) * 180 / Math.PI;
       const limits = gear === "high" ? HIGH : LOW;
       const forward = y >= 0;
@@ -57,7 +58,7 @@
       const reference = minPwm + (directionLimit - minPwm) * response;
       const boostBlend = smoothstep(Math.min(theta, HORIZONTAL_ANGLE - theta) / DIAGONAL_ANGLE);
       const outer = Math.min(limits.ceiling, straightLimit + STEERING_BOOST,
-        reference + STEERING_BOOST * boostBlend * response);
+        reference + STEERING_BOOST * boostBlend * boostResponse);
       const outerPwm = longitudinalSign * Math.round(outer);
 
       // In reverse the outer track swaps sides to keep the requested heading rotation.
