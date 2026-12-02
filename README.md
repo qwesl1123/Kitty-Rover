@@ -203,9 +203,24 @@ Open `http://<rover-ip>:5000/` (the **operator page**):
 - **Screen (FaceTime)** — turn the rover's display on/off and share your phone's
   camera to it so people near the rover can see you.
 - **System panel** — battery, temperature, resource usage, and network info.
+- **Settings** — open the gear next to **System** to adjust motor calibration.
 
 `http://<rover-ip>:5000/face-screen` is the page shown on the rover's own display —
 it shows your phone's camera when you're on a call, and an idle cat otherwise.
+
+### Motor calibration
+
+Opening **Settings** stops the rover and disables driving until the panel closes.
+Use **Motor Calibration** to adjust steering trim from −15% to +15% in 1% steps.
+Start at 0%. For leftward drift, try +5% to reduce the right motor. For rightward
+drift, try −5% to reduce the left motor. **Save** applies the trim and stores it
+in `motor_calibration.json` on the rover. **Reset to Default** saves 0%. The rover
+service needs write access to the checkout directory to save this file.
+
+Trim applies to forward, reverse, and turns in both gears. The 70 PWM stall
+threshold can reduce the effective correction in LOW gear. The drive display
+shows the commanded left and right PWM and indicates when the threshold limits
+trim.
 
 ---
 

@@ -43,22 +43,32 @@
                     <span class="statusItem__label statusItem__label--audioOn">Linked</span>
                 </span>
             </div>
-            <label for="systemSheetToggle" class="systemBar" aria-label="Open system panel">
-                <span class="systemBar__segment systemBar__segment--battery">
-                    <span class="batteryIcon" aria-hidden="true">
-                        <span class="batteryIcon__fill"></span>
-                        <svg class="batteryIcon__bolt" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-                        </svg>
+            <div class="cameraHeader__actions">
+                <label for="systemSheetToggle" class="systemBar" aria-label="Open system panel">
+                    <span class="systemBar__segment systemBar__segment--battery">
+                        <span class="batteryIcon" aria-hidden="true">
+                            <span class="batteryIcon__fill"></span>
+                            <svg class="batteryIcon__bolt" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                            </svg>
+                        </span>
+                        <span class="systemBar__percent" id="batteryPercentPill">--</span>
                     </span>
-                    <span class="systemBar__percent" id="batteryPercentPill">--</span>
-                </span>
-                <span class="systemBar__divider" aria-hidden="true"></span>
-                <span class="systemBar__segment systemBar__segment--system">
-                    <span>System</span>
-                    <span class="systemBar__warn" aria-hidden="true">!</span>
-                </span>
-            </label>
+                    <span class="systemBar__divider" aria-hidden="true"></span>
+                    <span class="systemBar__segment systemBar__segment--system">
+                        <span>System</span>
+                        <span class="systemBar__warn" aria-hidden="true">!</span>
+                    </span>
+                </label>
+                <button id="settingsToggle" class="systemBar settingsToggle" type="button" aria-label="Open Settings"
+                    aria-haspopup="dialog" aria-controls="settingsSheet" aria-expanded="false" disabled>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round" aria-hidden="true">
+                        <path d="M9.7 3h4.6l.5 2.4 1.7 1 2.3-.8 2.3 4-1.8 1.6v1.9l1.8 1.6-2.3 4-2.3-.8-1.7 1-.5 2.4H9.7l-.5-2.4-1.7-1-2.3.8-2.3-4 1.8-1.6v-1.9L2.9 9.6l2.3-4 2.3.8 1.7-1L9.7 3Z" />
+                        <circle cx="12" cy="12" r="3" />
+                    </svg>
+                </button>
+            </div>
         </header>
 
         <div class="cameraStage">
@@ -193,11 +203,14 @@
 
     <section class="panel driveStatusPanel">
         <h2>Drive</h2>
-        <p>Left: <strong id="driveLeft">0</strong> | Right: <strong id="driveRight">0</strong></p>
+        <p>Commanded PWM · Left: <strong id="driveLeft">0</strong> | Right: <strong id="driveRight">0</strong></p>
         <button id="emergencyStop" class="emergencyStop">EMERGENCY STOP</button>
+        <p id="driveTrimLimited" class="driveTrimLimited" role="status" hidden>
+            Motor calibration limited by the {{ min_pwm }} PWM minimum.
+        </p>
     </section>
 
-    <div class="drivePad">
+    <div class="drivePad" data-min-pwm="{{ min_pwm }}">
         <button class="driveBtn forward" data-left="180" data-right="180">▲</button>
         <button class="driveBtn left" data-left="-120" data-right="120">◀</button>
         <button class="gearToggle" id="gearToggle" type="button">LO</button>
@@ -296,6 +309,52 @@
             </div>
         </div>
     </aside>
+
+    <dialog id="settingsSheet" class="systemSheet settingsSheet" aria-labelledby="settingsTitle">
+        <header class="systemSheet__header">
+            <h2 id="settingsTitle" class="systemSheet__title">Settings</h2>
+            <button id="settingsClose" class="systemSheet__close" type="button" aria-label="Close Settings" autofocus>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round" aria-hidden="true">
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                </svg>
+            </button>
+        </header>
+
+        <div class="systemSheet__scroll">
+            <section aria-labelledby="motorCalibrationTitle">
+                <h3 id="motorCalibrationTitle" class="systemGroupLabel">Motor Calibration</h3>
+                <div class="motorTrim__heading">
+                    <label for="motorTrim">Steering trim</label>
+                    <output id="motorTrimValue" for="motorTrim">0%</output>
+                </div>
+                <input id="motorTrim" class="motorTrim__slider" type="range" min="-{{ max_trim_percent }}"
+                    max="{{ max_trim_percent }}" step="1" value="0" aria-describedby="motorTrimDirections motorTrimFloor"
+                    disabled>
+                <div id="motorTrimDirections" class="motorTrim__directions">
+                    <span>−{{ max_trim_percent }}% · Reduce left motor / correct rightward drift</span>
+                    <span>+{{ max_trim_percent }}% · Reduce right motor / correct leftward drift</span>
+                </div>
+                <div class="statRow">
+                    <span class="statRow__key">Left motor multiplier</span>
+                    <strong id="motorTrimLeft">100%</strong>
+                </div>
+                <div class="statRow">
+                    <span class="statRow__key">Right motor multiplier</span>
+                    <strong id="motorTrimRight">100%</strong>
+                </div>
+                <p id="motorTrimFloor" class="motorTrim__help">
+                    The {{ min_pwm }} PWM minimum can limit the correction at low speeds.
+                </p>
+                <div class="systemActions">
+                    <button id="motorTrimSave" class="toggleBtn" type="button" disabled>Save</button>
+                    <button id="motorTrimReset" class="toggleBtn" type="button" disabled>Reset to Default</button>
+                </div>
+                <p id="motorTrimStatus" class="statusMessage systemStatusLine" role="status"></p>
+            </section>
+        </div>
+    </dialog>
 
     <div id="controlLockOverlay" class="controlLockOverlay" hidden aria-hidden="true" role="dialog"
         aria-modal="true" aria-labelledby="controlLockTitle">
