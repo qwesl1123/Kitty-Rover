@@ -2,9 +2,8 @@
 
 A browser-driven, teleoperated rover you can drive from anywhere. Point a phone or
 laptop at the rover's web page and you get a live view from two cameras, two-way
-audio, and a D-pad to drive it around. The rover also has a screen on it that works
-like **FaceTime**: your phone's camera shows up live on the rover, so people near it
-see and hear you.
+audio, and a choice of D-pad or joystick driving controls. The rover's screen can
+show your phone's camera live so people near the rover can see and hear you.
 
 Everything the operator sees and touches runs in a normal web browser — no app to
 install.
@@ -43,8 +42,8 @@ which in turn drives the motors:
 
 ## Features
 
-- **Differential (tank) drive** with two gears (HIGH / LOW) and a minimum-PWM floor
-  so slow turns still overcome motor stall.
+- **Differential (tank) drive** with a D-pad or 360-degree analog joystick, two
+  gears, and a minimum-PWM floor so slow turns still overcome motor stall.
 - **Dual cameras** — front and back, streamed as MJPEG to the browser.
 - **Two-way realtime audio** over WebRTC (listen to the rover's mic and talk back
   through its speaker), plus a lightweight MP3 mic stream and one-tap **voice-clip
@@ -79,7 +78,7 @@ Kitty-Rover
 ├── firmware/
 │   └── kitty_rover_esp32/     # ESP32 Arduino sketch (motor driver firmware)
 ├── scripts/                   # Kiosk launch + screen on/off helpers (bash)
-├── static/                    # style.css, control.js, oiia_cat.webm
+├── static/                    # WebUI styles, controls, steering, and idle video
 └── templates/
     ├── index.html             # Operator control page
     └── face_screen.html       # Kiosk "face" display page
@@ -194,8 +193,8 @@ baud — send e.g. `M 150 150` to drive forward, or `s` to stop.
 
 Open `http://<rover-ip>:5000/` (the **operator page**):
 
-- **Drive** with the on-screen D-pad. Switch between **HIGH** and **LOW** gears —
-  LOW is the default and best for tight spaces.
+- **Drive** with the on-screen D-pad or joystick. Each starts in **LOW** and has
+  its own **HI/LO** gear toggle.
 - **Take Control** — if someone else is driving, click this to take over.
 - **Cameras** — toggle the front and back video feeds on/off.
 - **Audio** — *Listen* to the rover's mic, *Talk* back through its speaker, or send
@@ -203,10 +202,22 @@ Open `http://<rover-ip>:5000/` (the **operator page**):
 - **Screen (FaceTime)** — turn the rover's display on/off and share your phone's
   camera to it so people near the rover can see you.
 - **System panel** — battery, temperature, resource usage, and network info.
-- **Settings** — open the gear next to **System** to adjust motor calibration.
+- **Settings** — open the gear next to **System** to choose your driving controls
+  or adjust motor calibration.
 
 `http://<rover-ip>:5000/face-screen` is the page shown on the rover's own display —
 it shows your phone's camera when you're on a call, and an idle cat otherwise.
+
+### Driving controls
+
+Choose **D-pad** or **Joystick** under **Driving Controls** in Settings. The
+choice applies when you close the panel and is remembered in that browser. New
+browsers start with the D-pad.
+
+With the joystick, move farther out to increase PWM. Diagonals steer in a curve,
+and pushing directly sideways pivots in place. A rightward deflection turns the
+rover's heading right during either forward or reverse travel. Release the
+joystick or bring it to the center to stop. Release it before changing gears.
 
 ### Motor calibration
 
@@ -217,8 +228,8 @@ drift, try −5% to reduce the left motor. **Save** applies the trim and stores 
 in `motor_calibration.json` on the rover. **Reset to Default** saves 0%. The rover
 service needs write access to the checkout directory to save this file.
 
-Trim applies to forward, reverse, and turns in both gears. The 70 PWM stall
-threshold can reduce the effective correction in LOW gear. The drive display
+Trim applies to both control styles in forward, reverse, and turns. The 70 PWM
+stall threshold can reduce the effective correction in LOW gear. The drive display
 shows the commanded left and right PWM and indicates when the threshold limits
 trim.
 
@@ -257,6 +268,14 @@ with a **500 ms** timeout:
    at 20 Hz, so layer 1 stays fed while driving.
 
 On top of that, a browser disconnect immediately releases control and issues a stop.
+
+### Drive regression checks
+
+Run `python -m unittest discover -s tests -v` for the Python drive regressions
+and `node --test tests/joystick-steering.test.js` for the steering math. For the
+desktop and mobile WebUI checks, install Playwright and its Chromium browser in
+your test environment and run `python tests/browser_drive_checks.py`. The
+browser tests run the local Flask app with hardware stubbed.
 
 ---
 

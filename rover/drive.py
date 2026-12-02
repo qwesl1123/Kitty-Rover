@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 WATCHDOG_TIMEOUT_SECONDS = 0.5
+# Serial samples the targets at 20 Hz. Hold zero through two nominal samples.
+JOYSTICK_REVERSAL_HOLD_SECONDS = 0.1
 MIN_PWM = 70
 MAX_TRIM_PERCENT = 15
 MOTOR_CALIBRATION_PATH = Path(__file__).resolve().parents[1] / "motor_calibration.json"
@@ -65,7 +67,10 @@ _state = {
     "right": 0,
     "trim_limited": False,
     "time": time.monotonic(),
+    "revision": 0,
 }
+_last_track_direction = {"left": 0, "right": 0}
+_track_zero_since = {"left": 0.0, "right": 0.0}
 _status_callback: Optional[Callable[[dict], None]] = None
 _watchdog_started = False
 
@@ -112,6 +117,7 @@ def _status_from_state(now: Optional[float] = None) -> dict:
         "right": _state["right"],
         "trim_limited": _state["trim_limited"],
         "last_command_age": max(0.0, now - _state["time"]),
+        "revision": _state["revision"],
     }
 
 
@@ -139,11 +145,32 @@ def _emit_status(status: dict) -> None:
         _status_callback(status)
 
 
-def _set_drive(left: int, right: int, *, notify: bool) -> dict:
+def _hold_track_reversal(track: str, target: int, now: float) -> int:
+    if target * _last_track_direction[track] >= 0:
+        return target
+    if _state[track] != 0 or now - _track_zero_since[track] < JOYSTICK_REVERSAL_HOLD_SECONDS:
+        return 0
+    return target
+
+
+def _set_track_target(track: str, target: int, now: float) -> None:
+    if target:
+        _last_track_direction[track] = 1 if target > 0 else -1
+    elif _state[track] != 0:
+        _track_zero_since[track] = now
+    _state[track] = target
+
+
+def _set_drive(left: int, right: int, *, notify: bool, hold_reversal: bool = False) -> dict:
     left = _clamp_speed(left)
     right = _clamp_speed(right)
 
     with _lock:
+        now = time.monotonic()
+        if hold_reversal:
+            left = _hold_track_reversal("left", left, now)
+            right = _hold_track_reversal("right", right, now)
+
         trim_limited = False
         if _motor_trim > 0:
             right, trim_limited = _trim_pwm(right, _motor_trim)
@@ -151,11 +178,12 @@ def _set_drive(left: int, right: int, *, notify: bool) -> dict:
             left, trim_limited = _trim_pwm(left, -_motor_trim)
 
         changed = _state["left"] != left or _state["right"] != right
-        _state["left"] = left
-        _state["right"] = right
+        _set_track_target("left", left, now)
+        _set_track_target("right", right, now)
         _state["trim_limited"] = trim_limited
-        _state["time"] = time.monotonic()
-        status = _status_from_state(_state["time"])
+        _state["time"] = now
+        _state["revision"] += 1
+        status = _status_from_state(now)
 
     if changed:
         print(f"[drive] DRIVE {left} {right}")
@@ -165,8 +193,8 @@ def _set_drive(left: int, right: int, *, notify: bool) -> dict:
     return status
 
 
-def drive(left: int, right: int, *, notify: bool = True) -> dict:
-    return _set_drive(left, right, notify=notify)
+def drive(left: int, right: int, *, notify: bool = True, hold_reversal: bool = False) -> dict:
+    return _set_drive(left, right, notify=notify, hold_reversal=hold_reversal)
 
 
 def stop(*, notify: bool = True) -> dict:
@@ -190,15 +218,17 @@ def start_watchdog(start_background_task=None, sleep_func=None) -> None:
             status_to_emit = None
 
             with _lock:
+                now = time.monotonic()
                 moving = _state["left"] != 0 or _state["right"] != 0
-                expired = time.monotonic() - _state["time"] > WATCHDOG_TIMEOUT_SECONDS
+                expired = now - _state["time"] > WATCHDOG_TIMEOUT_SECONDS
 
                 if moving and expired:
-                    _state["left"] = 0
-                    _state["right"] = 0
+                    _set_track_target("left", 0, now)
+                    _set_track_target("right", 0, now)
                     _state["trim_limited"] = False
-                    _state["time"] = time.monotonic()
-                    status_to_emit = _status_from_state(_state["time"])
+                    _state["time"] = now
+                    _state["revision"] += 1
+                    status_to_emit = _status_from_state(now)
 
             if status_to_emit is not None:
                 print("[drive] DRIVE 0 0")
