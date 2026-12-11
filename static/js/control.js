@@ -679,13 +679,30 @@ const driveLeft = document.getElementById("driveLeft");
 const driveRight = document.getElementById("driveRight");
 const driveTrimLimited = document.getElementById("driveTrimLimited");
 const emergencyStop = document.getElementById("emergencyStop");
+const drivePad = document.getElementById("drivePad");
+const joystickDrive = document.getElementById("joystickDrive");
+const joystickBase = document.getElementById("joystickBase");
+const joystickKnob = document.getElementById("joystickKnob");
+const joystickGearToggle = document.getElementById("joystickGearToggle");
+const DRIVE_STYLE_KEY = "kitty-rover.drive-style";
 const DRIVE_REPEAT_MS = 200;
+const JOYSTICK_REPEAT_MS = 40;
+const MIN_PWM = Number(drivePad.dataset.minPwm);
+const joystickSteering = window.KittyRoverJoystick?.createSteering(MIN_PWM);
 
 let driveRepeatTimer = null;
 let activeDrivePointer = null;
+let driveSequence = 0;
+let lastDriveRevision = -1;
+let driveStyle = "dpad";
+let joystickGear = "low";
 
 function updateDriveStatus(status) {
   if (!status) return;
+  if (Number.isSafeInteger(status.revision)) {
+    if (status.revision < lastDriveRevision) return;
+    lastDriveRevision = status.revision;
+  }
 
   driveLeft.textContent = status.left;
   driveRight.textContent = status.right;
@@ -710,6 +727,8 @@ const controlLockTakeBtn = document.getElementById("controlLockTake");
 const settingsToggle = document.getElementById("settingsToggle");
 const settingsSheet = document.getElementById("settingsSheet");
 const settingsClose = document.getElementById("settingsClose");
+const driveStyleChoices = document.getElementById("driveStyleChoices");
+const driveStyleOptions = [...driveStyleChoices.querySelectorAll("input")];
 const motorTrim = document.getElementById("motorTrim");
 const motorTrimValue = document.getElementById("motorTrimValue");
 const motorTrimLeft = document.getElementById("motorTrimLeft");
@@ -722,13 +741,21 @@ let driveToken = null;
 let settingsReady = false;
 let settingsPending = false;
 let settingsSaving = false;
+let controlReleaseRequest = null;
 
 function holdsDriveControl() {
-  return socket?.connected && hasDriveControl;
+  return socket?.connected && hasDriveControl && !controlReleaseRequest;
 }
 
 function canDrive() {
   return holdsDriveControl() && !settingsSheet.open;
+}
+
+function showDriveStyle(style) {
+  driveStyle = style === "joystick" && joystickSteering ? "joystick" : "dpad";
+  drivePad.hidden = driveStyle !== "dpad";
+  joystickDrive.hidden = driveStyle !== "joystick";
+  for (const option of driveStyleOptions) option.checked = option.value === driveStyle;
 }
 
 function updateSettingsControls() {
@@ -736,6 +763,7 @@ function updateSettingsControls() {
   settingsToggle.setAttribute("aria-expanded", String(settingsSheet.open));
   settingsClose.disabled = settingsPending || settingsSaving;
   const editable = settingsReady && !settingsPending && !settingsSaving;
+  driveStyleChoices.disabled = !editable;
   motorTrim.disabled = !editable;
   motorTrimSave.disabled = !editable;
   motorTrimReset.disabled = !editable;
@@ -761,7 +789,7 @@ function resetDriveControl() {
   settingsReady = false;
   settingsPending = false;
   settingsSaving = false;
-  stopAllDriveButtons();
+  clearDriveInput();
   if (settingsSheet.open) settingsSheet.close();
   setMotorTrimStatus("");
   updateSettingsControls();
@@ -780,15 +808,11 @@ function hideControlLock() {
   controlLockOverlay.setAttribute("aria-hidden", "true");
 }
 
-// Set only while tearing down via releaseControlLock(), so a
-// "control_available" event that slips in before the socket actually closes
-// doesn't make this tab reclaim the slot it just gave up.
-let controlReleasing = false;
-
+// Suppress reclaims while a departing page gives up the slot. If the browser
+// restores the page, wait for that release before trying to claim it again.
 function releaseControlLock() {
-  if (!socket || !socket.id) return;
-  controlReleasing = true;
-  fetch("/control/release", {
+  if (!socket?.id || controlReleaseRequest) return;
+  controlReleaseRequest = fetch("/control/release", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sid: socket.id }),
@@ -801,16 +825,21 @@ if (socket) {
   // initially and again on each automatic reconnect, so we don't need
   // separate reconnect handling.
   socket.on("connect", () => {
+    lastDriveRevision = -1;
     resetDriveControl();
-    socket.emit("control_claim");
+    if (!controlReleaseRequest) socket.emit("control_claim");
   });
-  socket.on("disconnect", resetDriveControl);
+  socket.on("disconnect", () => {
+    lastDriveRevision = -1;
+    resetDriveControl();
+  });
   socket.on("control_granted", (state) => {
-    if (controlReleasing || hasDriveControl || !state?.drive_token) return;
+    if (controlReleaseRequest || hasDriveControl || !state?.drive_token) return;
     hasDriveControl = true;
     driveToken = state.drive_token;
     hideControlLock();
     if (state.open) {
+      showDriveStyle(driveStyle);
       settingsSheet.showModal();
       settingsReady = true;
     }
@@ -821,13 +850,27 @@ if (socket) {
   socket.on("control_booted", showControlLock);
   // Another client released the slot (clean close or timeout) -- retry.
   socket.on("control_available", () => {
-    if (controlReleasing) return;
+    if (controlReleaseRequest) return;
     socket.emit("control_claim");
   });
 }
 
-window.addEventListener("pagehide", () => releaseControlLock());
-window.addEventListener("beforeunload", () => releaseControlLock());
+function stopAndReleaseControl() {
+  stopDriveInput();
+  releaseControlLock();
+}
+
+window.addEventListener("pagehide", stopAndReleaseControl);
+window.addEventListener("beforeunload", stopAndReleaseControl);
+window.addEventListener("pageshow", async (event) => {
+  if (!event.persisted) return;
+  resetDriveControl();
+  const release = controlReleaseRequest;
+  await release;
+  if (controlReleaseRequest !== release) return;
+  controlReleaseRequest = null;
+  if (socket?.connected) socket.emit("control_claim");
+});
 
 if (controlLockTakeBtn) {
   controlLockTakeBtn.addEventListener("click", () => {
@@ -839,8 +882,11 @@ if (controlLockTakeBtn) {
 
 async function changeDriveSettings(open) {
   if (!holdsDriveControl() || settingsPending || settingsSaving) return;
-  stopAllDriveButtons();
-  if (open) settingsSheet.showModal();
+  stopDriveInput();
+  if (open) {
+    showDriveStyle(driveStyle);
+    settingsSheet.showModal();
+  }
   settingsReady = false;
   settingsPending = true;
   setMotorTrimStatus(open ? "Stopping drive…" : "Closing Settings…");
@@ -870,6 +916,8 @@ async function changeDriveSettings(open) {
       settingsReady = true;
       setMotorTrimStatus("");
     } else {
+      showDriveStyle(driveStyleOptions.find((option) => option.checked)?.value);
+      try { localStorage.setItem(DRIVE_STYLE_KEY, driveStyle); } catch { /* storage is optional */ }
       settingsSheet.close();
     }
   } catch {
@@ -933,7 +981,6 @@ motorTrimReset.addEventListener("click", () => saveMotorTrim(0, "Calibration res
 // --- gear: scales the d-pad's authored magnitudes (forward 180 == HIGH) ---
 const GEAR_HIGH = 180;
 const GEAR_LOW = 80;
-const MIN_PWM = Number(document.querySelector(".drivePad").dataset.minPwm);
 const gearToggle = document.getElementById("gearToggle");
 let currentGear = "low";
 let gearScale = GEAR_LOW / GEAR_HIGH;
@@ -952,11 +999,13 @@ function withFloor(v) {
   return Math.sign(v) * Math.min(255, Math.max(MIN_PWM, Math.abs(v)));
 }
 
-function sendDrive(baseLeft, baseRight) {
+function nextDriveCommand() {
+  return { drive_token: driveToken, sequence: ++driveSequence };
+}
+
+function sendDrive(left, right) {
   if (!canDrive()) return;
-  const left = withFloor(Math.round(baseLeft * gearScale));
-  const right = withFloor(Math.round(baseRight * gearScale));
-  socket.volatile.emit("drive", { left, right, drive_token: driveToken });
+  socket.volatile.emit("drive", { left, right, control_style: driveStyle, ...nextDriveCommand() });
 }
 
 if (gearToggle) {
@@ -965,25 +1014,58 @@ if (gearToggle) {
 }
 applyGear("low");   // default to LOW for first hardware test
 
-function sendStop() {
-  if (!canDrive()) return;
-  socket.emit("stop");
+function sendStop(event = "stop") {
+  if (holdsDriveControl()) socket.emit(event, nextDriveCommand());
 }
 
-function clearDriveRepeat() {
+function clearDriveInput() {
   if (driveRepeatTimer !== null) {
     clearInterval(driveRepeatTimer);
     driveRepeatTimer = null;
   }
+  if (activeDrivePointer === null) return;
+  const { element, pointerId } = activeDrivePointer;
+  activeDrivePointer = null;
+  if (element === joystickBase) {
+    joystickBase.classList.remove("is-held");
+    setKnobPosition(0, 0);
+    joystickSteering.reset();
+  } else {
+    element.classList.remove("active");
+  }
+  gearToggle.disabled = false;
+  joystickGearToggle.disabled = false;
+  if (element.hasPointerCapture(pointerId)) {
+    try { element.releasePointerCapture(pointerId); } catch { /* pointer already ended */ }
+  }
 }
 
-function stopAllDriveButtons() {
-  clearDriveRepeat();
-  if (activeDrivePointer === null) return;
-  const { button, pointerId } = activeDrivePointer;
-  activeDrivePointer = null;
-  button.classList.remove("active");
-  if (button.hasPointerCapture(pointerId)) button.releasePointerCapture(pointerId);
+function stopDriveInput(event) {
+  clearDriveInput();
+  sendStop(event);
+}
+
+function captureDrivePointer(event) {
+  if (!canDrive() || document.hidden || activeDrivePointer || event.button !== 0) return false;
+  const element = event.currentTarget;
+  try { element.setPointerCapture(event.pointerId); } catch { return false; }
+  activeDrivePointer = { element, pointerId: event.pointerId };
+  gearToggle.disabled = true;
+  joystickGearToggle.disabled = true;
+  return true;
+}
+
+function startDriveRepeat(sendLatest, interval) {
+  sendLatest();
+  driveRepeatTimer = setInterval(sendLatest, interval);
+}
+
+function isActiveDrivePointer(event) {
+  return activeDrivePointer?.element === event.currentTarget && activeDrivePointer.pointerId === event.pointerId;
+}
+
+function stopDrivePointer(event) {
+  if (isActiveDrivePointer(event)) stopDriveInput();
 }
 
 document.querySelectorAll(".driveBtn").forEach((btn) => {
@@ -992,44 +1074,107 @@ document.querySelectorAll(".driveBtn").forEach((btn) => {
 
   btn.addEventListener("pointerdown", (event) => {
     event.preventDefault();
-    if (!canDrive()) return;
-    stopAllDriveButtons();
-    btn.setPointerCapture(event.pointerId);
-    activeDrivePointer = { button: btn, pointerId: event.pointerId };
-    sendDrive(left, right);
-    driveRepeatTimer = setInterval(() => sendDrive(left, right), DRIVE_REPEAT_MS);
+    if (driveStyle !== "dpad" || !captureDrivePointer(event)) return;
+    startDriveRepeat(() => {
+      sendDrive(withFloor(Math.round(left * gearScale)), withFloor(Math.round(right * gearScale)));
+    }, DRIVE_REPEAT_MS);
     btn.classList.add("active");
   });
 
-  const stopHandler = (event) => {
-    if (activeDrivePointer?.button !== btn || activeDrivePointer.pointerId !== event.pointerId) return;
-    stopAllDriveButtons();
-    sendStop();
-  };
-
-  btn.addEventListener("pointerup", stopHandler);
-  btn.addEventListener("pointercancel", stopHandler);
-  btn.addEventListener("pointerleave", stopHandler);
-  btn.addEventListener("lostpointercapture", stopHandler);
+  btn.addEventListener("pointerup", stopDrivePointer);
+  btn.addEventListener("pointercancel", stopDrivePointer);
+  btn.addEventListener("pointerleave", stopDrivePointer);
+  btn.addEventListener("lostpointercapture", stopDrivePointer);
 });
 
-emergencyStop.addEventListener("click", () => {
-  stopAllDriveButtons();
-  if (holdsDriveControl()) {
-    socket.emit("emergency_stop");
+joystickGearToggle.addEventListener("click", () => {
+  if (activeDrivePointer) return;
+  joystickGear = joystickGear === "low" ? "high" : "low";
+  joystickGearToggle.dataset.gear = joystickGear;
+  joystickGearToggle.textContent = joystickGear === "high" ? "HI" : "LO";
+  joystickGearToggle.setAttribute("aria-label", `Joystick gear: ${joystickGear === "high" ? "High" : "Low"}`);
+});
+
+function setKnobPosition(x, y) {
+  joystickKnob.style.setProperty("--knob-x", `${x}px`);
+  joystickKnob.style.setProperty("--knob-y", `${y}px`);
+}
+
+function updateJoystickSample(event) {
+  const base = joystickBase.getBoundingClientRect();
+  const knob = joystickKnob.getBoundingClientRect();
+  const travel = Math.min(base.width - knob.width, base.height - knob.height) / 2;
+  if (travel <= 0) {
+    stopDriveInput();
+    return;
   }
+
+  const dx = event.clientX - (base.left + base.width / 2);
+  const dy = event.clientY - (base.top + base.height / 2);
+  const distance = Math.hypot(dx, dy);
+  const scale = distance > travel ? travel / distance : 1;
+  setKnobPosition(dx * scale, dy * scale);
+
+  const pointer = activeDrivePointer;
+  if (distance / travel <= window.KittyRoverJoystick.DEADZONE_RADIUS + Number.EPSILON) {
+    if (pointer.sample !== null) {
+      pointer.sample = null;
+      joystickSteering.reset();
+      sendStop();
+    }
+    return;
+  }
+  pointer.sample = { x: dx * scale / travel, y: -dy * scale / travel };
+}
+
+function sendJoystickSample() {
+  const sample = activeDrivePointer?.sample;
+  if (!sample) return;
+  const { left, right } = joystickSteering.sample(sample.x, sample.y, joystickGear);
+  sendDrive(left, right);
+}
+
+joystickBase.addEventListener("pointerdown", (event) => {
+  if (driveStyle !== "joystick" || !captureDrivePointer(event)) return;
+  event.preventDefault();
+  joystickBase.classList.add("is-held");
+  updateJoystickSample(event);
+  if (activeDrivePointer) startDriveRepeat(sendJoystickSample, JOYSTICK_REPEAT_MS);
 });
 
-window.addEventListener("blur", () => {
-  stopAllDriveButtons();
-  sendStop();
+joystickBase.addEventListener("pointermove", (event) => {
+  if (!isActiveDrivePointer(event)) return;
+  // Chorded mouse buttons can delay pointerup until the last button is released.
+  if (event.pointerType === "mouse" && !(event.buttons & 1)) {
+    stopDriveInput();
+    return;
+  }
+  updateJoystickSample(event);
+});
+joystickBase.addEventListener("pointerup", stopDrivePointer);
+joystickBase.addEventListener("pointercancel", stopDrivePointer);
+joystickBase.addEventListener("lostpointercapture", stopDrivePointer);
+
+let savedDriveStyle;
+try { savedDriveStyle = localStorage.getItem(DRIVE_STYLE_KEY); } catch { /* storage is optional */ }
+showDriveStyle(savedDriveStyle);
+
+emergencyStop.addEventListener("pointerdown", (event) => {
+  if (event.button === 0) stopDriveInput("emergency_stop");
+});
+emergencyStop.addEventListener("click", (event) => {
+  if (event.detail === 0) stopDriveInput("emergency_stop");
+});
+
+window.addEventListener("blur", () => stopDriveInput());
+window.addEventListener("resize", () => {
+  if (activeDrivePointer?.element === joystickBase) stopDriveInput();
 });
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     cancelVoiceClip("visibility hidden");
-    stopAllDriveButtons();
-    sendStop();
+    stopDriveInput();
     stopAllCameras();
   }
 });

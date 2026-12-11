@@ -1234,6 +1234,50 @@ html:has(.systemSheetToggle:checked, .settingsSheet[open]) body {
   background: var(--bg-2);
 }
 
+.driveStyleChoices {
+  min-width: 0;
+  margin: 0 0 18px;
+  padding: 0;
+  border: 0;
+}
+
+.driveStyleOptions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.driveStyleOptions label {
+  flex: 1;
+}
+
+.driveStyleOptions span {
+  display: block;
+  min-height: 20px;
+  padding: 10px 8px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+  color: var(--text-1);
+  text-align: center;
+  cursor: pointer;
+}
+
+.driveStyleOptions input:checked + span {
+  border-color: var(--signal-info);
+  color: var(--text-0);
+}
+
+.driveStyleOptions input:focus-visible + span {
+  outline: 2px solid var(--signal-info);
+  outline-offset: 2px;
+}
+
+.driveStyleOptions input:disabled + span {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .motorTrim__heading,
 .motorTrim__directions {
   display: flex;
@@ -1378,6 +1422,136 @@ html:has(.systemSheetToggle:checked, .settingsSheet[open]) body {
 
 .gearToggle[data-gear="high"] {
   background: #3a2a1b;            /* amber = high */
+}
+
+.drivePad[hidden],
+.joystickDrive[hidden] {
+  display: none;
+}
+
+.joystickDrive {
+  --joystick-amber: #eab308;
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: min(260px, calc(100vw - 48px), calc(100dvh - 96px));
+}
+
+.joystickGearToggle {
+  margin: 0;
+  padding: 7px 16px;
+  border: 1px solid var(--border-2);
+  border-radius: 3px;
+  background: #1b3a2a;
+  color: var(--text-0);
+  font: 700 12px var(--mono);
+  letter-spacing: 0.05em;
+  touch-action: manipulation;
+}
+
+.joystickGearToggle[data-gear="high"] {
+  background: #3a2a1b;
+}
+
+.joystickGearToggle:focus-visible {
+  outline: 2px solid var(--joystick-amber);
+  outline-offset: 2px;
+}
+
+.joystickBase {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  aspect-ratio: 1;
+  border: 1px solid var(--border-2);
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--bg-3) 0%, var(--bg-2) 72%);
+  cursor: grab;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.joystickBase.is-held {
+  cursor: grabbing;
+}
+
+.joystickBase::before,
+.joystickBase::after {
+  position: absolute;
+  background: var(--border-1);
+  content: "";
+}
+
+.joystickBase::before {
+  inset: 10px auto 10px 50%;
+  width: 1px;
+  transform: translateX(-50%);
+}
+
+.joystickBase::after {
+  inset: 50% 10px auto;
+  height: 1px;
+  transform: translateY(-50%);
+}
+
+.joystickRing {
+  position: absolute;
+  inset: min(24px, 12%);
+  border: 1px dashed var(--border-1);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.joystickKnob {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: min(72px, 36%);
+  aspect-ratio: 1;
+  border: 1px solid var(--border-3);
+  border-radius: 50%;
+  background: var(--bg-3);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  transform: translate(calc(var(--knob-x, 0px) - 50%), calc(var(--knob-y, 0px) - 50%));
+  transition: transform 160ms cubic-bezier(.2,.8,.2,1);
+  pointer-events: none;
+}
+
+.joystickKnob span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-2);
+}
+
+.joystickBase.is-held .joystickKnob {
+  border-color: var(--joystick-amber);
+  box-shadow: 0 0 0 3px rgba(234, 179, 8, 0.15), 0 4px 14px rgba(0, 0, 0, 0.4);
+  transition: none;
+}
+
+.joystickBase.is-held .joystickKnob span {
+  background: var(--joystick-amber);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .joystickKnob {
+    transition: none;
+  }
+}
+
+/* Keep the shared stop button and PWM readout above the fixed joystick at the page end. */
+body:has(.joystickDrive:not([hidden])) .driveStatusPanel {
+  margin-bottom: calc(min(260px, 100vw - 48px, 100dvh - 96px) + 80px);
 }
 
 .driveStatusPanel {
